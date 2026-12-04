@@ -119,6 +119,13 @@ When called from Lisp, if FILENAME is given, open that."
     )
   )
 
+;;;; theme
+(defun l:func:load-theme ()
+  "Add local themes directory and load custom theme."
+  (add-to-list 'custom-theme-load-path
+               (expand-file-name "themes" user-emacs-directory))
+  (load-theme 'l-light t))
+
 ;;;; mode-line
 (defun l/func/set/mode-line ()
   (setq mode-line-front-space " ")
@@ -143,7 +150,6 @@ When called from Lisp, if FILENAME is given, open that."
 			 tab-bar-format-tabs tab-bar-separator tab-bar-format-add-tab
 			 tab-bar-format-align-right tab-bar-format-global
 			 ))
-  (set-face-attribute 'tab-bar nil :foreground "black" :background "grey75" :underline '(:color foreground-color :style line :position t))
   ;; (tab-bar-mode 1)
   (setq display-time-day-and-date t)
   (display-time-mode 1)
@@ -300,6 +306,7 @@ When called from Lisp, if FILENAME is given, open that."
 (l/func/active/hl-line)
 (l/func/set/mode-line) ;; need use first of tab-bar
 (l/func/set/tab-bar)
+(l:func:load-theme)
 (l/func/set/line-splitter)
 (l/func/set/avoid-long-line)
 
@@ -357,17 +364,9 @@ When called from Lisp, if FILENAME is given, open that."
 
 (setq echo-keystrokes 0.01) ;; fast echo key sequence
 (setq whitespace-line-column 880) ;; whitespace-line-mode show ugly, set this can set line large this num show ugly ui.
-(eval-after-load "whitespace" `(set-face-attribute 'whitespace-space nil :background l:theme:default-background-color))
 (add-hook 'prog-mode-hook #'whitespace-mode)
 (setq isearch-lazy-count t)
 ;; (setq lazy-count-prefix-format "%s/%s ") ;; default-value is this
-(with-eval-after-load 'tab-line
-;;  (face-attribute 'tab-line :box)
-;;  (set-face-attribute 'tab-line nil )
-  (set-face-attribute 'tab-line-tab nil :box '(:line-width -1 :color "grey75"))
-  (set-face-attribute 'tab-line-tab-current nil :box '(:line-width -1 :color "#f5f500") :weight 'heavy )
-  (set-face-attribute 'tab-line-tab-modified nil :underline '(:style line) )
-  )
 (global-tab-line-mode 1)
 
 ;;;; dired

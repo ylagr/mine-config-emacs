@@ -21,10 +21,6 @@
 (defvar l:theme:default-foreground-color "black")
 (defvar l:theme:default-fringe-color "gainsboro")
 (defvar l:theme:default-modeline-color "#a1afc9")
-(set-face-attribute 'mode-line nil  :box `(:line-width -1 :color ,l:theme:default-modeline-color))
-(set-face-attribute 'mode-line-active nil :box `(:line-width -1 :color ,l:theme:default-modeline-color))
-(set-face-attribute 'default nil :background l:theme:default-background-color :foreground l:theme:default-foreground-color )
-(set-face-attribute 'fringe nil :background l:theme:default-fringe-color)
 
 (defvar l:default-font "Iosevka Ylagr" "custom default font of Iosevka")
 (defvar l:fixed-font "Iosevka Ylagr" "temp, may change to other")
