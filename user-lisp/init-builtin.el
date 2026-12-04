@@ -126,6 +126,164 @@ When called from Lisp, if FILENAME is given, open that."
                (expand-file-name "themes" user-emacs-directory))
   (load-theme 'l-light t))
 
+(defun l:func:switch-theme (theme)
+  "Disable active themes and load THEME."
+  (interactive
+   (list (intern (completing-read
+                  "Switch theme: "
+                  (mapcar #'symbol-name (custom-available-themes))
+                  nil t))))
+  (mapc #'disable-theme custom-enabled-themes)
+  (load-theme theme t)
+  (when (fboundp 'meow--prepare-face)
+    (meow--prepare-face)))
+
+(defun l:func:disable-all-themes ()
+  "Disable all currently enabled custom themes."
+  (interactive)
+  (mapc #'disable-theme custom-enabled-themes)
+  (when (fboundp 'meow--prepare-face)
+    (meow--prepare-face)))
+
+;;;; menu-bar
+(defun l:func:menu-bar--themes-filter (_menu)
+  "Build dynamic theme-switching submenu for the menu bar."
+  (let* ((menu (make-sparse-keymap "Themes"))
+         (themes-dir (file-name-as-directory
+                      (expand-file-name "themes" user-emacs-directory)))
+         (available (custom-available-themes))
+         (local-themes nil)
+         (builtin-themes nil))
+    (dolist (th available)
+      (let ((file (locate-file (concat (symbol-name th) "-theme.el")
+                               (list themes-dir))))
+        (if file
+            (push th local-themes)
+          (push th builtin-themes))))
+    (setq local-themes (sort local-themes (lambda (a b)
+                                            (string< (symbol-name a)
+                                                     (symbol-name b))))
+          builtin-themes (sort builtin-themes (lambda (a b)
+                                                (string< (symbol-name a)
+                                                         (symbol-name b)))))
+    (define-key-after menu [customize-themes]
+      '(menu-item "Customize Themes..." customize-themes
+                  :help "Open the Custom Themes selection buffer"))
+    (define-key-after menu [disable-all-themes]
+      '(menu-item "Disable All Themes" l:func:disable-all-themes
+                  :enable custom-enabled-themes
+                  :help "Disable all active custom themes"))
+    (when local-themes
+      (define-key-after menu [sep-local] menu-bar-separator)
+      (dolist (th local-themes)
+        (let ((theme th))
+          (define-key-after menu (vector theme)
+            `(menu-item ,(symbol-name theme)
+                        ,(lambda () (interactive) (l:func:switch-theme theme))
+                        :button (:radio . (memq ',theme custom-enabled-themes))
+                        :help ,(format "Switch to %s theme" theme))))))
+    (when builtin-themes
+      (define-key-after menu [sep-builtin] menu-bar-separator)
+      (dolist (th builtin-themes)
+        (let ((theme th))
+          (define-key-after menu (vector theme)
+            `(menu-item ,(symbol-name theme)
+                        ,(lambda () (interactive) (l:func:switch-theme theme))
+                        :button (:radio . (memq ',theme custom-enabled-themes))
+                        :help ,(format "Switch to %s theme" theme))))))
+    menu))
+
+(defun l:func:menu-bar--strip-toolbar-props (props)
+  "Remove toolbar-only plist properties from menu-item PROPS."
+  (let (res)
+    (while props
+      (let ((k (car props))
+            (v (cadr props)))
+        (unless (memq k '(:image :vert-only :rtl :label))
+          (setq res (plist-put res k v))))
+      (setq props (cddr props)))
+    res))
+
+(defun l:func:menu-bar--toolbar-keymap-to-menu (tb-map &optional title)
+  "Convert toolbar keymap TB-MAP into a menu-bar submenu keymap."
+  (let ((menu (make-sparse-keymap (or title "ToolBar")))
+        (idx 0)
+        (tail (and (keymapp tb-map) (cdr tb-map))))
+    (while (consp tail)
+      (let ((entry (car tail)))
+        (when (consp entry)
+          (let ((key (car entry))
+                (val (cdr entry)))
+            (setq idx (1+ idx))
+            (cond
+             ((and (listp val) (stringp (car val))
+                   (string-prefix-p "--" (car val)))
+              (define-key-after menu (vector (if (symbolp key) key
+                                               (intern (format "sep-%d" idx))))
+                menu-bar-separator))
+             ((eq (car-safe val) 'menu-item)
+              (let* ((raw-label (nth 1 val))
+                     (def (nth 2 val))
+                     (props (nthcdr 3 val))
+                     (label (cond
+                             ((and (stringp raw-label) (not (string-empty-p raw-label)))
+                              raw-label)
+                             ((stringp (plist-get props :label))
+                              (plist-get props :label))
+                             ((symbolp key) (symbol-name key))
+                             (t (format "Item %d" idx))))
+                     (clean-def (if (keymapp def)
+                                    (l:func:menu-bar--toolbar-keymap-to-menu def label)
+                                  def))
+                     (clean-props (l:func:menu-bar--strip-toolbar-props props))
+                     (item-key (vector (if (symbolp key) key
+                                         (intern (format "item-%d" idx))))))
+                (define-key-after menu item-key
+                  `(menu-item ,label ,clean-def ,@clean-props))))
+             ((and (consp val) (stringp (car val)))
+              (define-key-after menu (vector (if (symbolp key) key
+                                               (intern (format "item-%d" idx))))
+                (cons (car val)
+                      (if (keymapp (cdr val))
+                          (l:func:menu-bar--toolbar-keymap-to-menu (cdr val) (car val))
+                        (cdr val)))))))))
+      (setq tail (cdr tail))
+      (when (keymapp tail)
+        (setq tail (cdr tail))))
+    menu))
+
+(defun l:func:menu-bar--toolbar-filter (_menu)
+  "Build dynamic ToolBar menu from current `tool-bar-map'."
+  (require 'tool-bar)
+  (unless (cdr (default-value 'tool-bar-map))
+    (tool-bar-setup))
+  (let* ((default-tb (default-value 'tool-bar-map))
+         (menu (l:func:menu-bar--toolbar-keymap-to-menu tool-bar-map "ToolBar")))
+    (unless (eq tool-bar-map default-tb)
+      (define-key-after menu [sep-default-tb] menu-bar-separator)
+      (define-key-after menu [default-toolbar]
+        `(menu-item "Default ToolBar"
+                    ,(l:func:menu-bar--toolbar-keymap-to-menu
+                      default-tb "Default ToolBar")
+                    :help "Global default tool-bar actions")))
+    menu))
+
+(defun l:func:setup-menu-bar ()
+  "Add Themes and ToolBar menus to the menu bar."
+  (require 'tool-bar)
+  (unless (cdr (default-value 'tool-bar-map))
+    (tool-bar-setup))
+  (let ((mb (lookup-key global-map [menu-bar])))
+    (when (keymapp mb)
+      (define-key-after mb [themes]
+        `(menu-item "Themes" ,(make-sparse-keymap "Themes")
+                    :filter l:func:menu-bar--themes-filter)
+        'tools)
+      (define-key-after mb [toolbar]
+        `(menu-item "ToolBar" ,(make-sparse-keymap "ToolBar")
+                    :filter l:func:menu-bar--toolbar-filter)
+        'themes))))
+
 ;;;; mode-line
 (defun l/func/set/mode-line ()
   (setq mode-line-front-space " ")
@@ -307,6 +465,7 @@ When called from Lisp, if FILENAME is given, open that."
 (l/func/set/mode-line) ;; need use first of tab-bar
 (l/func/set/tab-bar)
 (l:func:load-theme)
+(l:func:setup-menu-bar)
 (l/func/set/line-splitter)
 (l/func/set/avoid-long-line)
 
