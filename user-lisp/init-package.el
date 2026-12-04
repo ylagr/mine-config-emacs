@@ -31,14 +31,26 @@
   (meow-define-keys 'passthrough
     '("<escape>" . meow-normal-mode))
 
-  ;; 3. 将原本进入 insert 模式的命令与状态重定向到 passthrough
-  ;; 这样你在 normal 模式按 i, a, c, s, o 等任何会进 insert 的键，都会自动进入 passthrough
-  (defun l:func:meow--redirect-insert-to-passthrough (orig-fun state &rest args)
-    "Redirect \\='insert state to \\='passthrough state."
-    (if (eq state 'insert)
+  ;; 3. 将原本进入 insert / motion 模式的状态与命令全部重定向到 passthrough
+  ;; 这样在 normal 模式按 i, a, c, s, o 等会进 insert 的键，或任何触发 motion 的逻辑，都会进入 passthrough
+  (defun l:func:meow--redirect-to-passthrough (orig-fun state &rest args)
+    "Redirect \\='insert and \\='motion states to \\='passthrough state."
+    (if (memq state '(insert motion))
         (apply orig-fun 'passthrough args)
       (apply orig-fun state args)))
-  (advice-add 'meow--switch-state :around #'l:func:meow--redirect-insert-to-passthrough)
+  (advice-add 'meow--switch-state :around #'l:func:meow--redirect-to-passthrough)
+
+  (defun l:func:meow--mode-get-state-advice (&rest _args)
+    "Default all major modes to \\='passthrough instead of normal/motion."
+    'passthrough)
+  (advice-add 'meow--mode-get-state :override #'l:func:meow--mode-get-state-advice)
+
+  (defun l:func:meow-motion-mode-advice (orig-fun &optional arg)
+    "Redirect enabling `meow-motion-mode' to `passthrough' state."
+    (if (or (null arg) (eq arg 'toggle) (> (prefix-numeric-value arg) 0))
+        (meow--switch-state 'passthrough)
+      (funcall orig-fun arg)))
+  (advice-add 'meow-motion-mode :around #'l:func:meow-motion-mode-advice)
   ;; (defalias 'meow-insert #'meow-passthrough-mode)
 
   ;; 4. 配置 major-mode 默认状态表，彻底移除 insert，换成 passthrough（注：值必须为 state 符号）
@@ -93,7 +105,7 @@
   (defvar l:meow--last-selected-buffer nil)
 
   (defun l:func:meow-switch-to-passthrough-safe (&optional buffer)
-    "Switch BUFFER or current buffer to passthrough when editable."
+    "Switch BUFFER or current buffer to passthrough when appropriate."
     (let ((buf (or buffer (current-buffer))))
       (when (buffer-live-p buf)
         (with-current-buffer buf
@@ -106,10 +118,6 @@
             (unless (bound-and-true-p meow-mode)
               (meow-mode 1))
             (when (and (bound-and-true-p meow-mode)
-                       (not buffer-read-only)
-                       (not (derived-mode-p 'special-mode 'dired-mode
-                                            'compilation-mode 'Custom-mode
-                                            'diff-mode))
                        (not (meow-passthrough-mode-p)))
               (meow--switch-state 'passthrough)))))))
 
@@ -120,14 +128,26 @@
                  (eq target-frame (selected-frame))
                  (not (frame-parent target-frame)))
         (let ((win (frame-selected-window target-frame)))
-          (when (and (window-live-p win)
-                     (not (window-minibuffer-p win)))
+          (when (window-live-p win)
             (let ((buf (window-buffer win)))
-              (unless (and (eq win l:meow--last-selected-window)
-                           (eq buf l:meow--last-selected-buffer))
-                (setq l:meow--last-selected-window win
-                      l:meow--last-selected-buffer buf)
-                (l:func:meow-switch-to-passthrough-safe buf))))))))
+              (if (window-minibuffer-p win)
+                  ;; 记录曾进入 minibuffer，退出搜索/补全返回原窗口时才会触发切换
+                  (setq l:meow--last-selected-window win
+                        l:meow--last-selected-buffer buf)
+                (unless (and (eq win l:meow--last-selected-window)
+                             (eq buf l:meow--last-selected-buffer))
+                  (setq l:meow--last-selected-window win
+                        l:meow--last-selected-buffer buf)
+                  (l:func:meow-switch-to-passthrough-safe buf)))))))))
+
+  (defun l:func:meow--on-minibuffer-setup ()
+    "Record minibuffer window so returning from minibuffer/search resets state."
+    (setq l:meow--last-selected-window (selected-window)
+          l:meow--last-selected-buffer (current-buffer)))
+
+  (defun l:func:meow--on-isearch-end ()
+    "Switch back to passthrough after finishing isearch."
+    (l:func:meow-switch-to-passthrough-safe (current-buffer)))
 
   (defun l:func:meow--on-tab-bar-select (&rest _args)
     "Switch selected window buffer to passthrough after switching tab-bar tabs."
@@ -154,28 +174,22 @@
 
   (add-hook 'window-selection-change-functions #'l:func:meow--on-window-or-buffer-change)
   (add-hook 'window-buffer-change-functions #'l:func:meow--on-window-or-buffer-change)
+  (add-hook 'minibuffer-setup-hook #'l:func:meow--on-minibuffer-setup)
+  (add-hook 'isearch-mode-end-hook #'l:func:meow--on-isearch-end)
   (add-hook 'tab-bar-tab-post-select-functions #'l:func:meow--on-tab-bar-select)
   (with-eval-after-load 'tab-line
     (advice-add 'tab-line-select-tab :after #'l:func:tab-line-select-tab-advice))
 
   ;; 7. 修正 meow-shims 与输入法对 passthrough 状态的兼容
-  (defun l:func:meow--switch-to-normal-advice (orig-fun &rest args)
-    "Prefer passthrough over normal when returning from shimmed modes."
-    (if (or (derived-mode-p 'wdired-mode)
-            (bound-and-true-p wgrep-prepared)
-            (bound-and-true-p grep-edit-mode)
-            (eq (meow--mode-get-state) 'passthrough))
-        (meow--switch-state 'passthrough)
-      (apply orig-fun args)))
-  (advice-add 'meow--switch-to-normal :around #'l:func:meow--switch-to-normal-advice)
+  (defun l:func:meow--switch-to-normal-advice (&rest _args)
+    "Switch to passthrough instead of normal in shimmed modes."
+    (meow--switch-state 'passthrough))
+  (advice-add 'meow--switch-to-normal :override #'l:func:meow--switch-to-normal-advice)
 
-  (defun l:func:meow--switch-to-motion-advice (orig-fun &rest args)
-    "Return to passthrough instead of motion after editing in dired/grep."
-    (if (and (derived-mode-p 'dired-mode 'grep-mode)
-             (eq (meow--mode-get-state) 'passthrough))
-        (meow--switch-state 'passthrough)
-      (apply orig-fun args)))
-  (advice-add 'meow--switch-to-motion :around #'l:func:meow--switch-to-motion-advice)
+  (defun l:func:meow--switch-to-motion-advice (&rest _args)
+    "Switch to passthrough instead of motion in shimmed modes."
+    (meow--switch-state 'passthrough))
+  (advice-add 'meow--switch-to-motion :override #'l:func:meow--switch-to-motion-advice)
 
   (defun l:func:meow--input-method-advice (fnc key)
     "Allow built-in quail input methods in passthrough state as well as insert state."
